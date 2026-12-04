@@ -93,6 +93,7 @@ body { font-family: Arial, sans-serif; background: #f0f0f0; color: #111; min-hei
 .import-resumen .num { font-size: 22px; font-weight: 700; color: #111; }
 .import-resumen .lbl { font-size: 12px; color: #666; margin-top: 2px; }
 .import-aviso-global { background: #fff4e5; border: 1px solid #f3d19c; color: #7a4a00; border-radius: 6px; padding: 10px 14px; font-size: 12px; margin-bottom: 10px; }
+.import-existentes { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: #f8f8f8; border: 1px solid #e5e5e5; border-radius: 6px; padding: 10px 14px; font-size: 12px; color: #444; margin-top: 14px; }
 .import-ok-global { background: #e8f5e9; border: 1px solid #b9dfc0; color: #1a6b3a; border-radius: 6px; padding: 12px 14px; font-size: 13px; margin-top: 14px; }
 .tabla-import td, .tabla-import th { font-size: 12px; vertical-align: top; }
 .tabla-import td.r, .tabla-import th.r { text-align: right; white-space: nowrap; }
@@ -408,6 +409,7 @@ tr.emp-baja td { color: #999; }
           <button class="btn btn-dark" onclick="document.getElementById('imp-archivo').click()">Elegir planilla (.xlsx / .csv)</button>
           <input type="file" id="imp-archivo" accept=".xlsx,.xls,.csv" style="display:none" onchange="onArchivoPlanilla(event)">
           <button class="btn" onclick="togglePegarPlanilla()">Pegar desde Excel</button>
+          <button class="btn" id="imp-btn-limpiar" style="display:none;" onclick="limpiarImportPlanilla()" title="Descarta la planilla cargada para volver a subirla">↺ Limpiar y volver a cargar</button>
           <span id="imp-archivo-nombre" style="font-size:12px; color:#666;"></span>
         </div>
         <div id="imp-pegar-wrap" style="display:none; margin-top:12px;">
@@ -417,6 +419,7 @@ tr.emp-baja td { color: #999; }
         <div id="imp-hoja-wrap" class="field" style="display:none; margin-top:12px; max-width:320px;"><label>Hoja de la planilla</label>
           <select id="imp-hoja" onchange="leerHojaSeleccionada()"></select>
         </div>
+        <div id="imp-existentes"></div>
         <div id="imp-resultado"></div>
       </div>
 
@@ -1322,8 +1325,9 @@ async function subirRecibosEnLote(recibos, empresaId) {
 }
 
 // Borra un recibo y sus items en Supabase.
-async function eliminarReciboEnSupabase(id) {
-  if (!sb) return;
+// silencioso = true: no muestra alerta (lo usa el borrado en lote). Devuelve true si se borro en la nube.
+async function eliminarReciboEnSupabase(id, silencioso) {
+  if (!sb) return false;
   try {
     var res1 = await sb.from('recibo_items').delete().eq('recibo_id', id);
     if (res1.error) throw res1.error;
@@ -1331,8 +1335,21 @@ async function eliminarReciboEnSupabase(id) {
     if (res2.error) throw res2.error;
   } catch (err) {
     console.error('No se pudo eliminar el recibo en Supabase:', err);
-    alert('El recibo se elimino en esta computadora, pero no se pudo sincronizar con la nube. Revisa tu conexion a internet.');
+    if (!silencioso) alert('El recibo se elimino en esta computadora, pero no se pudo sincronizar con la nube. Revisa tu conexion a internet.');
+    return false;
   }
+  return true;
+}
+
+// Borra varios recibos de la nube y avisa una sola vez si alguno fallo.
+async function eliminarRecibosEnLote(ids) {
+  if (!sb || !ids.length) return;
+  var fallidos = 0;
+  for (var i = 0; i < ids.length; i++) {
+    var ok = await eliminarReciboEnSupabase(ids[i], true);
+    if (!ok) fallidos++;
+  }
+  if (fallidos) alert(fallidos + ' de ' + ids.length + ' recibo(s) se borraron en esta computadora, pero no en la nube. Revisa tu conexion a internet y avisale a Claude si se repite.');
 }
 window.onload = function() {
   // Mostrar logos en login apenas carga
@@ -1647,7 +1664,13 @@ function showTab(tab) {
   if (tab === 'empleados') renderEmpleados();
   if (tab === 'historial') { renderHistorial(); sincronizarRecibosDesdeSupabase(empresaActual); }
   if (tab === 'generar') poblarSelectEmpleados();
-  if (tab === 'masivo') { verificarMasivo(); initImportPlanilla(); }
+  if (tab === 'masivo') {
+    verificarMasivo();
+    initImportPlanilla();
+    // una planilla cargada en la otra empresa no se arrastra
+    if (importPlanilla.empresa && importPlanilla.empresa !== empresaActual) limpiarImportPlanilla();
+    renderImportadosExistentes();
+  }
   if (tab === 'inicio') renderResumenInicio();
   if (tab === 'liquidaciones') initLiquidaciones();
   if (tab === 'config') { renderConceptosConfig(); sincronizarConceptosDesdeSupabase(empresaActual); renderSucursalesConfig(); sincronizarSucursalesDesdeSupabase(empresaActual); }
@@ -2556,6 +2579,7 @@ var COLUMNAS_PLANILLA = [
   { campo: 'flagTransf', test: function(h) { return h === 'T'; } },
   { campo: 'obs', test: function(h) { return /^OBSERV/.test(h); } },
   { concepto: 'Sueldo básico', tipo: 'haber', test: function(h) { return /SUELDO|BASICO/.test(h); } },
+  { concepto: 'Mercadería no conforme', tipo: 'descuento', test: function(h) { return /MERCADERIA/.test(h); } },
   { concepto: 'Descuento por día', tipo: 'descuento', test: function(h) { return /DESC.*DIA/.test(h); } },
   { concepto: 'Embargo', tipo: 'descuento', test: function(h) { return /EMBARGO/.test(h); } },
   { concepto: 'Faltante de caja', tipo: 'descuento', test: function(h) { return /FALTANTE/.test(h); } },
@@ -2618,6 +2642,13 @@ function periodoImportActual() {
 }
 
 function onPeriodoImportChange() {
+  renderImportadosExistentes();
+  // si la planilla tiene una hoja por mes, se pasa a la hoja del mes elegido
+  if (importPlanilla.wb && importPlanilla.hojas.length > 1 && document.getElementById('imp-hoja-wrap').style.display !== 'none') {
+    var hoja = hojaDelPeriodo();
+    var sel = document.getElementById('imp-hoja');
+    if (hoja && hoja !== sel.value) { sel.value = hoja; leerHojaSeleccionada(); return; }
+  }
   if (!importPlanilla.filas.length) return;
   importPlanilla.filas.forEach(function(f) { evaluarFilaImport(f, true); });
   renderImportPlanilla();
@@ -2643,6 +2674,8 @@ function cargarLibreriaExcel() {
 
 function mostrarMensajeImport(html) {
   document.getElementById('imp-resultado').innerHTML = html;
+  // con algo cargado (o un mensaje en pantalla) se ofrece empezar de nuevo
+  document.getElementById('imp-btn-limpiar').style.display = html ? '' : 'none';
 }
 
 async function onArchivoPlanilla(event) {
@@ -2667,12 +2700,28 @@ async function onArchivoPlanilla(event) {
     }
     var sel = document.getElementById('imp-hoja');
     sel.innerHTML = importPlanilla.hojas.map(function(n) { return '<option value="' + escAttr(n) + '">' + escHTML(n) + '</option>'; }).join('');
+    sel.value = hojaDelPeriodo() || importPlanilla.hojas[importPlanilla.hojas.length - 1];
     document.getElementById('imp-hoja-wrap').style.display = importPlanilla.hojas.length > 1 ? 'block' : 'none';
     leerHojaSeleccionada();
   } catch (err) {
     console.error('Error leyendo la planilla:', err);
     mostrarMensajeImport('<div class="import-aviso-global">No se pudo leer el archivo. Si el problema sigue, usá <strong>Pegar desde Excel</strong>: copiá la planilla y pegala.</div>');
   }
+}
+
+// Busca la hoja que corresponde al mes elegido (ej. "10-2026", "OCTUBRE 2026", "OCT")
+function hojaDelPeriodo() {
+  var mesIdx = MESES_NOMBRE.indexOf(document.getElementById('imp-mes').value);
+  var anio = document.getElementById('imp-anio').value;
+  var mesNum = String(mesIdx + 1);
+  var mesNorm = normalizarTexto(MESES_NOMBRE[mesIdx]);
+  var candidatas = importPlanilla.hojas.filter(function(n) {
+    var t = normalizarTexto(n).split(' ');
+    var tieneMes = t.some(function(x) { return x === mesNum || x === ('0' + mesNum).slice(-2) || x === mesNorm || x === mesNorm.slice(0, 3); });
+    var otroAnio = t.some(function(x) { return /^20\d\d$/.test(x) && x !== anio; });
+    return tieneMes && !otroAnio;
+  });
+  return candidatas[0] || '';
 }
 
 function hojaAMatriz(ws) {
@@ -2705,6 +2754,7 @@ function buscarFilaEncabezado(matriz) {
 
 // Interpreta la planilla (matriz de filas y celdas) y arma las filas a importar
 function procesarMatrizPlanilla(matriz) {
+  importPlanilla.empresa = empresaActual;
   var filaEnc = buscarFilaEncabezado(matriz);
   if (filaEnc < 0) {
     mostrarMensajeImport('<div class="import-aviso-global">No encontré el encabezado de la planilla (una fila con "NOMBRE Y APELLIDO" y "SUELDO NETO"). Copiá desde la fila de títulos.</div>');
@@ -2852,7 +2902,10 @@ function evaluarFilaImport(f, resetIncluir) {
   }
   if (f.netoPlanilla !== null && Math.abs(f.netoPlanilla - f.netoCalc) >= 1) {
     avisos.push('No cierra: la planilla dice $ ' + fmt(f.netoPlanilla) + ' pero los conceptos dan $ ' + fmt(f.netoCalc) + ' (diferencia $ ' + fmt(f.netoPlanilla - f.netoCalc) + ').');
-  } else if (f.transf !== null && f.efect !== null && Math.abs(f.transf + f.efect - f.netoCalc) >= 1 && !bloqueo) {
+  }
+  if (!bloqueo && f.transf !== null && f.transf > f.netoCalc + 0.5) {
+    avisos.push('La transferencia ($ ' + fmt(f.transf) + ') es mayor que el neto: el efectivo da negativo. En el recibo la transferencia se limita al neto.');
+  } else if (f.transf !== null && f.efect !== null && Math.abs(f.transf + f.efect - f.netoCalc) >= 1 && !bloqueo && !(f.netoPlanilla !== null && Math.abs(f.netoPlanilla - f.netoCalc) >= 1)) {
     avisos.push('Transferencia + efectivo ($ ' + fmt(f.transf + f.efect) + ') no coincide con el neto.');
   }
   f.avisos = avisos;
@@ -3020,7 +3073,70 @@ function guardarRecibosImportados(imprimir) {
   document.getElementById('imp-archivo-nombre').textContent = '';
   document.getElementById('imp-pegar').value = '';
   document.getElementById('imp-hoja-wrap').style.display = 'none';
+  renderImportadosExistentes();
   mostrarMensajeImport('<div class="import-ok-global">✓ Se guardaron <strong>' + recibos.length + ' recibo(s) de ' + periodo + '</strong> por un neto total de $ ' + fmt(total) + '. Los podés ver o reimprimir desde Historial.</div>');
+}
+
+// Recibos generados desde una planilla. La forma de pago solo la carga la
+// importacion, asi que tambien identifica los que vinieron de la nube.
+function esReciboImportado(r) {
+  return !!r && (r.origen === 'planilla' || !!r.formaPago);
+}
+
+function recibosImportadosDelPeriodo(periodo) {
+  return (datos().recibos || []).filter(function(r) { return esReciboImportado(r) && r.periodo === periodo; });
+}
+
+// Descarta la planilla cargada y deja la tarjeta lista para volver a subirla.
+// Mantiene el mes y la fecha de pago elegidos. No borra recibos guardados.
+function limpiarImportPlanilla() {
+  importPlanilla = { filas: [], columnasIgnoradas: [], totalNetoPlanilla: null, wb: null, hojas: [], empresa: '' };
+  document.getElementById('imp-archivo').value = '';
+  document.getElementById('imp-archivo-nombre').textContent = '';
+  document.getElementById('imp-pegar').value = '';
+  document.getElementById('imp-pegar-wrap').style.display = 'none';
+  document.getElementById('imp-hoja').innerHTML = '';
+  document.getElementById('imp-hoja-wrap').style.display = 'none';
+  mostrarMensajeImport('');
+  renderImportadosExistentes();
+}
+
+// Aviso con los recibos importados que ya existen para el mes elegido
+function renderImportadosExistentes() {
+  var cont = document.getElementById('imp-existentes');
+  if (!cont || !empresaActual) return;
+  var periodo = periodoImportActual();
+  var lista = recibosImportadosDelPeriodo(periodo);
+  if (!lista.length) { cont.innerHTML = ''; return; }
+  var neto = lista.reduce(function(s, r) { return s + (parseFloat(r.neto) || 0); }, 0);
+  cont.innerHTML = '<div class="import-existentes"><div>Ya hay <strong>' + lista.length + ' recibo(s) importado(s) de ' + periodo + '</strong> en el historial (neto $ ' + fmt(neto) + '). Si la planilla tenía errores, borralos y volvé a importarla.</div>'
+    + '<button class="btn btn-danger btn-sm" onclick="borrarRecibosImportadosPeriodo()">Borrar recibos importados de ' + periodo + '</button></div>';
+}
+
+// Borra del historial (y de la nube) los recibos importados del mes elegido.
+// Los recibos cargados a mano no se tocan.
+function borrarRecibosImportadosPeriodo() {
+  var periodo = periodoImportActual();
+  var lista = recibosImportadosDelPeriodo(periodo);
+  if (!lista.length) return;
+  var neto = lista.reduce(function(s, r) { return s + (parseFloat(r.neto) || 0); }, 0);
+  if (!confirm('Se van a borrar ' + lista.length + ' recibo(s) importado(s) de ' + periodo + ' (neto total $ ' + fmt(neto) + ') del historial y de la nube.\n\nLos recibos cargados a mano no se tocan. Esta accion no se puede deshacer.\n\nContinuar?')) return;
+  var ids = {};
+  lista.forEach(function(r) { ids[r.id] = true; });
+  var d = datos();
+  d.recibos = (d.recibos || []).filter(function(r) { return !ids[r.id]; });
+  guardarDatos(d);
+  eliminarRecibosEnLote(Object.keys(ids));
+  renderHistorial();
+  renderResumenInicio();
+  renderImportadosExistentes();
+  // si hay una planilla cargada, se recalculan los avisos de "ya tiene recibo"
+  if (importPlanilla.filas.length) {
+    importPlanilla.filas.forEach(function(f) { evaluarFilaImport(f, true); });
+    renderImportPlanilla();
+  } else {
+    mostrarMensajeImport('<div class="import-ok-global">✓ Se borraron ' + lista.length + ' recibo(s) importado(s) de ' + periodo + '. Ya podés volver a subir la planilla.</div>');
+  }
 }
 
 var UNID_L = ['', 'UN', 'DOS', 'TRES', 'CUATRO', 'CINCO', 'SEIS', 'SIETE', 'OCHO', 'NUEVE'];
