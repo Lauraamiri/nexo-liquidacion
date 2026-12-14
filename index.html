@@ -412,9 +412,23 @@ tr.emp-baja td { color: #999; }
     <div class="section" id="tab-masivo">
       <div class="card" id="card-import-planilla">
         <div class="card-title">Importar liquidación desde Excel 📥</div>
-        <p class="import-ayuda">Subí la planilla del mes tal como la liquidás. NEXO lee cada fila, la vincula con el empleado y arma los recibos listos para imprimir.</p>
+        <p class="import-ayuda" id="imp-ayuda">Subí la planilla del mes tal como la liquidás. NEXO lee cada fila, la vincula con el empleado y arma los recibos listos para imprimir.</p>
+        <div class="form-row" style="grid-template-columns: 1fr 2fr;">
+          <div class="field"><label>Tipo de liquidación</label>
+            <select id="imp-tipo" onchange="onTipoImportChange()">
+              <option value="haberes">Haberes mensual</option>
+              <option value="sac">SAC (aguinaldo)</option>
+            </select>
+          </div>
+        </div>
         <div class="form-row3">
-          <div class="field"><label>Mes liquidado</label>
+          <div class="field" id="imp-semestre-field" style="display:none;"><label>Semestre</label>
+            <select id="imp-semestre" onchange="onPeriodoImportChange()">
+              <option value="1">1º semestre (enero a junio)</option>
+              <option value="2">2º semestre (julio a diciembre)</option>
+            </select>
+          </div>
+          <div class="field" id="imp-mes-field"><label>Mes liquidado</label>
             <select id="imp-mes" onchange="onPeriodoImportChange()">
               <option value="Enero">Enero</option><option value="Febrero">Febrero</option><option value="Marzo">Marzo</option>
               <option value="Abril">Abril</option><option value="Mayo">Mayo</option><option value="Junio">Junio</option>
@@ -2687,6 +2701,10 @@ var COLUMNAS_PLANILLA = [
   { campo: 'efectivo', test: function(h) { return /^EFECTIVO/.test(h); } },
   { campo: 'flagTransf', test: function(h) { return h === 'T'; } },
   { campo: 'obs', test: function(h) { return /^OBSERV/.test(h); } },
+  { campo: 'ingreso', test: function(h) { return /^F I$|^FI$|^FECHA (DE )?INGRESO|^INGRESO$/.test(h); } },
+  { campo: 'saldo', test: function(h) { return /^SALDO/.test(h); } },
+  { concepto: 'SAC', tipo: 'haber', esSAC: true, test: function(h) { return /^SAC( |$)|AGUINALDO/.test(h); } },
+  { concepto: 'Anticipo', tipo: 'descuento', esAnticipo: true, test: function(h) { return /^ENTREGA|ANTICIPO/.test(h); } },
   { concepto: 'Sueldo básico', tipo: 'haber', test: function(h) { return /SUELDO|BASICO/.test(h); } },
   { concepto: 'Mercadería no conforme', tipo: 'descuento', test: function(h) { return /MERCADERIA/.test(h); } },
   { concepto: 'Descuento por día', tipo: 'descuento', test: function(h) { return /DESC.*DIA/.test(h); } },
@@ -2744,10 +2762,51 @@ function initImportPlanilla() {
     selAnio.innerHTML += '<option value="' + ref.getFullYear() + '">' + ref.getFullYear() + '</option>';
   }
   selAnio.value = String(ref.getFullYear());
+  // semestre por defecto: el del mes anterior (julio a diciembre = 2º)
+  document.getElementById('imp-semestre').value = ref.getMonth() <= 5 ? '1' : '2';
+  aplicarTipoImportUI();
 }
 
 function periodoImportActual() {
+  if (tipoImportActual() === 'sac') return 'SAC ' + document.getElementById('imp-semestre').value + ' Semestre ' + document.getElementById('imp-anio').value;
   return document.getElementById('imp-mes').value + ' ' + document.getElementById('imp-anio').value;
+}
+
+function tipoImportActual() {
+  return document.getElementById('imp-tipo').value;
+}
+
+// Muestra Mes o Semestre segun el tipo de liquidacion elegido
+function aplicarTipoImportUI() {
+  var sac = tipoImportActual() === 'sac';
+  document.getElementById('imp-mes-field').style.display = sac ? 'none' : '';
+  document.getElementById('imp-semestre-field').style.display = sac ? '' : 'none';
+  document.getElementById('imp-ayuda').textContent = sac
+    ? 'Subí la planilla de aguinaldo tal como la liquidás. NEXO lee el SAC de cada persona, la vincula con el empleado y arma los recibos.'
+    : 'Subí la planilla del mes tal como la liquidás. NEXO lee cada fila, la vincula con el empleado y arma los recibos listos para imprimir.';
+}
+
+function onTipoImportChange() {
+  aplicarTipoImportUI();
+  // si ya hay una planilla cargada, se vuelve a leer con el tipo nuevo
+  if (importPlanilla.wb && importPlanilla.hojas.length) {
+    var sel = document.getElementById('imp-hoja');
+    sel.value = hojaPorDefecto();
+    leerHojaSeleccionada();
+  } else if (importPlanilla.matriz) {
+    procesarMatrizPlanilla(importPlanilla.matriz);
+  } else {
+    renderImportadosExistentes();
+  }
+}
+
+// Datos del semestre elegido: numero, año, cantidad de dias
+function semestreImport() {
+  var sem = parseInt(document.getElementById('imp-semestre').value, 10);
+  var anio = parseInt(document.getElementById('imp-anio').value, 10);
+  var ini = sem === 1 ? new Date(anio, 0, 1) : new Date(anio, 6, 1);
+  var fin = sem === 1 ? new Date(anio, 5, 30) : new Date(anio, 11, 31);
+  return { sem: sem, anio: anio, dias: Math.round((fin - ini) / 86400000) + 1 };
 }
 
 function onPeriodoImportChange() {
@@ -2809,7 +2868,7 @@ async function onArchivoPlanilla(event) {
     }
     var sel = document.getElementById('imp-hoja');
     sel.innerHTML = importPlanilla.hojas.map(function(n) { return '<option value="' + escAttr(n) + '">' + escHTML(n) + '</option>'; }).join('');
-    sel.value = hojaDelPeriodo() || importPlanilla.hojas[importPlanilla.hojas.length - 1];
+    sel.value = hojaPorDefecto();
     document.getElementById('imp-hoja-wrap').style.display = importPlanilla.hojas.length > 1 ? 'block' : 'none';
     leerHojaSeleccionada();
   } catch (err) {
@@ -2824,13 +2883,39 @@ function hojaDelPeriodo() {
   var anio = document.getElementById('imp-anio').value;
   var mesNum = String(mesIdx + 1);
   var mesNorm = normalizarTexto(MESES_NOMBRE[mesIdx]);
+  var esHojaSAC = function(n) { return normalizarTexto(n).split(' ').some(function(x) { return x === 'SAC' || x === 'AGUINALDO'; }); };
+  if (tipoImportActual() === 'sac') {
+    var sem = document.getElementById('imp-semestre').value;
+    var marcas = sem === '1' ? ['1', 'I', 'PRIMER', 'PRIMERO', '1ER', '1RO'] : ['2', 'II', 'SEGUNDO', '2DO'];
+    var hojasSAC = importPlanilla.hojas.filter(esHojaSAC);
+    var delSem = hojasSAC.filter(function(n) {
+      var t = normalizarTexto(n).split(' ');
+      var otroAnio = t.some(function(x) { return /^20\d\d$/.test(x) && x !== anio; });
+      return !otroAnio && t.some(function(x) { return marcas.indexOf(x) >= 0; });
+    });
+    return delSem[0] || '';
+  }
   var candidatas = importPlanilla.hojas.filter(function(n) {
+    if (esHojaSAC(n)) return false;
     var t = normalizarTexto(n).split(' ');
     var tieneMes = t.some(function(x) { return x === mesNum || x === ('0' + mesNum).slice(-2) || x === mesNorm || x === mesNorm.slice(0, 3); });
     var otroAnio = t.some(function(x) { return /^20\d\d$/.test(x) && x !== anio; });
     return tieneMes && !otroAnio;
   });
   return candidatas[0] || '';
+}
+
+// Hoja del periodo elegido; si no hay, la ultima del mismo tipo (mensual o SAC)
+function hojaPorDefecto() {
+  var exacta = hojaDelPeriodo();
+  if (exacta) return exacta;
+  var quiereSAC = tipoImportActual() === 'sac';
+  var mismas = importPlanilla.hojas.filter(function(n) {
+    var esSAC = normalizarTexto(n).split(' ').some(function(x) { return x === 'SAC' || x === 'AGUINALDO'; });
+    return esSAC === quiereSAC;
+  });
+  var lista = mismas.length ? mismas : importPlanilla.hojas;
+  return lista[lista.length - 1];
 }
 
 function hojaAMatriz(ws) {
@@ -2856,7 +2941,8 @@ function buscarFilaEncabezado(matriz) {
     var celdas = (matriz[i] || []).map(normalizarTexto);
     var tieneNombre = celdas.some(function(c) { return /NOMBRE|APELLIDO/.test(c); });
     var tieneNeto = celdas.some(function(c) { return /NETO/.test(c); });
-    if (tieneNombre && tieneNeto) return i;
+    var tieneSAC = celdas.some(function(c) { return /^SAC( |$)|AGUINALDO/.test(c); });
+    if (tieneNombre && (tieneNeto || tieneSAC)) return i;
   }
   return -1;
 }
@@ -2864,6 +2950,8 @@ function buscarFilaEncabezado(matriz) {
 // Interpreta la planilla (matriz de filas y celdas) y arma las filas a importar
 function procesarMatrizPlanilla(matriz) {
   importPlanilla.empresa = empresaActual;
+  importPlanilla.matriz = matriz;
+  importPlanilla.avisoTipo = '';
   var filaEnc = buscarFilaEncabezado(matriz);
   if (filaEnc < 0) {
     mostrarMensajeImport('<div class="import-aviso-global">No encontré el encabezado de la planilla (una fila con "NOMBRE Y APELLIDO" y "SUELDO NETO"). Copiá desde la fila de títulos.</div>');
@@ -2875,13 +2963,37 @@ function procesarMatrizPlanilla(matriz) {
   (d.conceptos || []).forEach(function(c) { if (c.nombre) conceptosConfig[normalizarTexto(c.nombre)] = c; });
   var mapa = [];
   var ignoradas = [];
+  // Tipo de planilla: si tiene columna SAC y no tiene NETO, es de aguinaldo.
+  // Si no coincide con el tipo elegido, se cambia solo y se avisa.
+  var titulosNorm = (matriz[filaEnc] || []).map(normalizarTexto);
+  var esPlanillaSAC = titulosNorm.some(function(h) { return /^SAC( |$)|AGUINALDO/.test(h); }) && !titulosNorm.some(function(h) { return /NETO/.test(h); });
+  if (esPlanillaSAC !== (tipoImportActual() === 'sac')) {
+    document.getElementById('imp-tipo').value = esPlanillaSAC ? 'sac' : 'haberes';
+    aplicarTipoImportUI();
+    importPlanilla.avisoTipo = esPlanillaSAC
+      ? 'Esta planilla es de aguinaldo: el tipo se cambió a <strong>SAC</strong>. Revisá que el semestre sea el correcto.'
+      : 'Esta planilla es de haberes mensuales: el tipo se cambió a <strong>Haberes mensual</strong>. Revisá que el mes sea el correcto.';
+  }
+  var modoSAC = esPlanillaSAC;
+  var colNombreIdx = titulosNorm.findIndex(function(h) { return /NOMBRE|APELLIDO|EMPLEADO/.test(h); });
+  var cortado = false;
   (matriz[filaEnc] || []).forEach(function(titulo, col) {
     var h = normalizarTexto(titulo);
-    if (!h) return;
+    // la tabla termina en la primera columna sin titulo despues del nombre
+    // (lo que hay a la derecha, como la tabla de dias del SAC, no se lee)
+    if (col > colNombreIdx && !h) cortado = true;
+    if (!h || cortado) return;
     var regla = COLUMNAS_PLANILLA.find(function(r) { return r.test(h); });
+    // En el SAC el sueldo bruto es la base de calculo, no un haber
+    if (modoSAC && regla && regla.concepto === 'Sueldo básico') regla = { campo: 'base' };
+    if (regla && regla.esAnticipo) {
+      // En la planilla de SAC la entrega a cuenta ya esta dentro del efectivo:
+      // se muestra como dato, no se descuenta (el recibo es por el SAC completo)
+      regla = modoSAC ? { campo: 'anticipo' } : { concepto: 'Anticipo', tipo: 'descuento' };
+    }
     if (regla) {
       if (regla.campo && mapa.some(function(m) { return m.campo === regla.campo; })) return; // solo la primera
-      mapa.push({ col: col, campo: regla.campo, concepto: regla.concepto, tipo: regla.tipo, titulo: String(titulo).trim() });
+      mapa.push({ col: col, campo: regla.campo, concepto: regla.concepto, tipo: regla.tipo, esSAC: !!regla.esSAC, titulo: String(titulo).trim() });
     } else if (conceptosConfig[h]) {
       // Columna con el nombre de un concepto configurado en NEXO
       var c = conceptosConfig[h];
@@ -2896,6 +3008,8 @@ function procesarMatrizPlanilla(matriz) {
 
   var filas = [];
   var totalNetoPlanilla = null;
+  var totalSACPlanilla = null;
+  var colSAC = mapa.find(function(m) { return m.esSAC; });
   for (var i = filaEnc + 1; i < matriz.length; i++) {
     var fila = matriz[i] || [];
     var nombre = String(fila[colNombre.col] === undefined ? '' : fila[colNombre.col]).trim();
@@ -2903,6 +3017,7 @@ function procesarMatrizPlanilla(matriz) {
     var nombreNorm = normalizarTexto(nombre);
     if (/^TOTAL/.test(nombreNorm)) {
       if (cols('neto')) totalNetoPlanilla = parseMonto(fila[cols('neto').col]);
+      if (colSAC) totalSACPlanilla = parseMonto(fila[colSAC.col]);
       break; // despues de los totales solo hay notas
     }
     var avisosValor = [];
@@ -2921,9 +3036,15 @@ function procesarMatrizPlanilla(matriz) {
       var importe = Math.abs(v);
       // un importe negativo invierte el tipo (ej. un descuento cargado en negativo)
       var tipo = v < 0 ? (m.tipo === 'haber' ? 'descuento' : 'haber') : m.tipo;
-      conceptosFila.push({ nombre: m.concepto, tipo: tipo, importe: redondearImporte(importe) });
+      var cpt = { nombre: m.concepto, tipo: tipo, importe: redondearImporte(importe) };
+      if (m.esSAC) cpt.esSAC = true;
+      conceptosFila.push(cpt);
       if (tipo === 'haber') haberes += importe; else descuentos += importe;
     });
+    var base = modoSAC ? leer(cols('base')) : null;
+    var anticipo = modoSAC ? leer(cols('anticipo')) : null;
+    var obsFila = cols('obs') ? String(fila[cols('obs').col] || '').trim() : '';
+    if (anticipo) obsFila = 'Entregado a cuenta: $ ' + fmt(anticipo) + ' (ya incluido en el efectivo)' + (obsFila ? '. ' + obsFila : '');
     var transf = leer(cols('transferencia'));
     var efect = leer(cols('efectivo'));
     filas.push({
@@ -2932,7 +3053,7 @@ function procesarMatrizPlanilla(matriz) {
       nombrePlanilla: nombre,
       nombreNorm: nombreNorm,
       sucursal: cols('sucursal') ? String(fila[cols('sucursal').col] || '').trim() : '',
-      obs: cols('obs') ? String(fila[cols('obs').col] || '').trim() : '',
+      obs: obsFila,
       conceptos: conceptosFila,
       haberes: redondearImporte(haberes),
       descuentos: redondearImporte(descuentos),
@@ -2941,6 +3062,10 @@ function procesarMatrizPlanilla(matriz) {
       transf: transf === null ? null : redondearImporte(transf),
       efect: efect === null ? null : redondearImporte(efect),
       avisosValor: avisosValor,
+      anticipo: anticipo,
+      modo: modoSAC ? 'sac' : 'haberes',
+      base: base,
+      montoSAC: redondearImporte(conceptosFila.filter(function(c) { return c.esSAC; }).reduce(function(s, c) { return s + c.importe; }, 0)),
       empId: '',
       match: 'ninguno',
       incluir: false,
@@ -2957,6 +3082,7 @@ function procesarMatrizPlanilla(matriz) {
   }).map(function(ig) { return ig.titulo; });
   importPlanilla.filas = filas;
   importPlanilla.totalNetoPlanilla = (totalNetoPlanilla === null || isNaN(totalNetoPlanilla)) ? null : totalNetoPlanilla;
+  importPlanilla.totalSACPlanilla = (totalSACPlanilla === null || isNaN(totalSACPlanilla)) ? null : totalSACPlanilla;
   vincularEmpleadosImport();
   filas.forEach(function(f) { evaluarFilaImport(f, true); });
   renderImportPlanilla();
@@ -3012,7 +3138,18 @@ function evaluarFilaImport(f, resetIncluir) {
   if (f.netoPlanilla !== null && Math.abs(f.netoPlanilla - f.netoCalc) >= 1) {
     avisos.push('No cierra: la planilla dice $ ' + fmt(f.netoPlanilla) + ' pero los conceptos dan $ ' + fmt(f.netoCalc) + ' (diferencia $ ' + fmt(f.netoPlanilla - f.netoCalc) + ').');
   }
-  if (!bloqueo && f.transf !== null && f.transf > f.netoCalc + 0.5) {
+  if (f.modo === 'sac' && f.base && f.montoSAC > f.base / 2 + 1) {
+    avisos.push('El SAC ($ ' + fmt(f.montoSAC) + ') supera la mitad del sueldo bruto ($ ' + fmt(f.base / 2) + '): revisá el cálculo.');
+  }
+  if (f.modo === 'sac') {
+    // en la planilla de SAC, transferencia + efectivo = SAC (el anticipo sale del efectivo)
+    if (!bloqueo && f.transf !== null && f.efect !== null && Math.abs(f.transf + f.efect - f.haberes) >= 1) {
+      avisos.push('Transferencia + efectivo ($ ' + fmt(f.transf + f.efect) + ') no coincide con el SAC ($ ' + fmt(f.haberes) + ').');
+    }
+    if (!bloqueo && f.transf !== null && f.transf > f.netoCalc + 0.5) {
+      avisos.push('La transferencia ($ ' + fmt(f.transf) + ') es mayor que lo que queda por pagar ($ ' + fmt(f.netoCalc) + '). En el recibo la transferencia se limita al neto.');
+    }
+  } else if (!bloqueo && f.transf !== null && f.transf > f.netoCalc + 0.5) {
     avisos.push('La transferencia ($ ' + fmt(f.transf) + ') es mayor que el neto: el efectivo da negativo. En el recibo la transferencia se limita al neto.');
   } else if (f.transf !== null && f.efect !== null && Math.abs(f.transf + f.efect - f.netoCalc) >= 1 && !bloqueo && !(f.netoPlanilla !== null && Math.abs(f.netoPlanilla - f.netoCalc) >= 1)) {
     avisos.push('Transferencia + efectivo ($ ' + fmt(f.transf + f.efect) + ') no coincide con el neto.');
@@ -3071,6 +3208,11 @@ function renderImportPlanilla() {
   if (importPlanilla.columnasIgnoradas.length) {
     avisosGlobales.push('Columnas que NEXO no reconoce y no van al recibo: <strong>' + importPlanilla.columnasIgnoradas.map(escHTML).join(', ') + '</strong>. Si son conceptos, creálos en Configuración con el mismo nombre.');
   }
+  if (importPlanilla.avisoTipo) avisosGlobales.unshift(importPlanilla.avisoTipo);
+  if (importPlanilla.totalSACPlanilla !== null && importPlanilla.totalNetoPlanilla === null) {
+    var sumaSAC = filas.reduce(function(s, f) { return s + (f.montoSAC || 0); }, 0);
+    if (Math.abs(importPlanilla.totalSACPlanilla - sumaSAC) >= 1) avisosGlobales.push('El total de SAC de la planilla ($ ' + fmt(importPlanilla.totalSACPlanilla) + ') no coincide con la suma de las filas ($ ' + fmt(sumaSAC) + ').');
+  }
   if (importPlanilla.totalNetoPlanilla !== null && Math.abs(importPlanilla.totalNetoPlanilla - netoTodas) >= 1) {
     avisosGlobales.push('El total neto de la planilla ($ ' + fmt(importPlanilla.totalNetoPlanilla) + ') no coincide con la suma de las filas ($ ' + fmt(netoTodas) + ').');
   }
@@ -3118,10 +3260,17 @@ function renderImportPlanilla() {
 function armarReciboDesdeFilaImport(f, periodo, fechaPago) {
   var e = datos().empleados.find(function(x) { return x.id === f.empId; });
   var neto = f.netoCalc;
+  var sem = f.modo === 'sac' ? semestreImport() : null;
   var recibo = {
-    tipo: 'haberes', empleado: e, condicion: e.condicion || 'negro', periodo: periodo, fechaPago: fechaPago,
+    tipo: f.modo === 'sac' ? 'sac' : 'haberes', empleado: e, condicion: e.condicion || 'negro', periodo: periodo, fechaPago: fechaPago,
     antiguedad: calcularAntiguedad(e.ingreso),
-    conceptos: f.conceptos.map(function(c) { return { nombre: c.nombre, tipo: c.tipo, importe: c.importe }; }),
+    conceptos: f.conceptos.map(function(c) {
+      if (!c.esSAC || !sem) return { nombre: c.nombre, tipo: c.tipo, importe: c.importe };
+      // SAC completo o proporcional (dias = SAC / (bruto / 2) x dias del semestre)
+      var proporcional = f.base && c.importe < f.base / 2 - 1;
+      var dias = proporcional ? Math.round(c.importe / (f.base / 2) * sem.dias) : '';
+      return { nombre: 'SAC ' + (proporcional ? 'proporcional ' : '') + sem.sem + ' semestre ' + sem.anio, tipo: 'haber', importe: c.importe, unidades: dias };
+    }),
     totalHaberes: f.haberes, totalDesc: f.descuentos, neto: neto, montoBlanco: 0, origen: 'planilla'
   };
   if (f.transf !== null || f.efect !== null) {
