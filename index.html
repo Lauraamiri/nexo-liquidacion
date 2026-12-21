@@ -276,7 +276,7 @@ tr.emp-baja td { color: #999; }
       <div class="card">
         <div class="card-title">Tipo de recibo</div>
         <div style="display:flex; gap:10px; flex-wrap:wrap;">
-          <button class="btn btn-dark" id="btn-tipo-sac" onclick="setTipoRecibo('sac')">SAC 1 Semestre 2026</button>
+          <button class="btn btn-dark" id="btn-tipo-sac" onclick="setTipoRecibo('sac')">SAC (aguinaldo)</button>
           <button class="btn" id="btn-tipo-haberes" onclick="setTipoRecibo('haberes')">Haberes mensual</button>
           <button class="btn" id="btn-tipo-final" onclick="setTipoRecibo('final')">Liquidación final</button>
         </div>
@@ -316,24 +316,52 @@ tr.emp-baja td { color: #999; }
 
       <div id="panel-sac">
         <div class="card">
-          <div class="card-title">Calculo de SAC</div>
-          <div class="sac-info" id="sac-info-text">Selecciona un empleado.</div>
+          <div class="card-title">Cálculo de SAC</div>
           <div class="form-row">
-            <div class="field"><label>Mejor remuneracion del semestre ($)</label>
+            <div class="field"><label>Semestre</label>
+              <select id="gen-sac-sem" onchange="onSemestreSACChange()">
+                <option value="1">1º semestre (enero a junio)</option>
+                <option value="2">2º semestre (julio a diciembre)</option>
+              </select>
+            </div>
+            <div class="field"><label>Año</label>
+              <select id="gen-sac-anio" onchange="onSemestreSACChange()">
+                <option value="2025">2025</option><option value="2026">2026</option><option value="2027">2027</option><option value="2028">2028</option>
+              </select>
+            </div>
+          </div>
+          <div class="sac-info" id="sac-info-text">Seleccioná un empleado.</div>
+          <div class="form-row">
+            <div class="field"><label>Mejor remuneración del semestre ($)</label>
               <input type="number" id="inp-mejor-rem" placeholder="Se carga desde la ficha" oninput="calcularSAC()">
             </div>
-            <div class="field"><label>Importe SAC calculado</label>
-              <input type="text" id="inp-sac-calculado" readonly style="font-weight:700;">
+            <div class="field"><label id="lbl-dias-sac">Días trabajados en el semestre</label>
+              <input type="number" id="inp-dias-sac" min="0" oninput="calcularSAC()">
             </div>
           </div>
-          <div class="form-row" id="row-dias-sac" style="display:none;">
-            <div class="field"><label>Dias trabajados en el semestre</label>
-              <input type="number" id="inp-dias-sac" oninput="calcularSAC()">
+          <div class="form-row">
+            <div class="field"><label>Importe SAC ($) <span id="sac-importe-modo" style="text-transform:none; font-weight:400; color:#888;">calculado</span></label>
+              <input type="number" id="inp-sac-importe" step="0.01" style="font-weight:700;" oninput="onImporteSACManual()">
+              <button type="button" class="btn btn-sm" id="btn-sac-recalcular" style="display:none; margin-top:6px;" onclick="recalcularSACAuto()">↺ Volver al cálculo automático</button>
             </div>
-            <div class="field"><label>Fecha de ingreso al semestre</label>
-              <input type="text" id="inp-ingreso-sem" readonly>
+            <div class="field"><label>Transferencia ($) <span style="text-transform:none; font-weight:400; color:#888;">opcional</span></label>
+              <input type="number" id="inp-sac-transf" step="0.01" placeholder="Vacío = forma de pago según condición" oninput="calcularSAC()">
             </div>
           </div>
+          <input type="hidden" id="inp-sac-calculado">
+          <input type="hidden" id="inp-ingreso-sem">
+          <div id="row-dias-sac" style="display:none;"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">Conceptos adicionales <span style="font-weight:400; color:#888; font-size:12px;">(opcional)</span></div>
+          <div class="concepto-row" style="margin-bottom:6px;">
+            <span style="font-size:11px;font-weight:700;color:#666;text-transform:uppercase;">Concepto</span>
+            <span style="font-size:11px;font-weight:700;color:#666;text-transform:uppercase;">Tipo</span>
+            <span style="font-size:11px;font-weight:700;color:#666;text-transform:uppercase;">Importe</span>
+            <span></span>
+          </div>
+          <div id="sac-extras-lista"></div>
+          <button class="btn btn-sm" onclick="agregarExtraSAC()" style="margin-top:4px;">+ Agregar concepto</button>
         </div>
       </div>
 
@@ -1812,18 +1840,33 @@ function calcularAntiguedad(fechaStr, hastaStr) {
   return anios + (anios !== 1 ? ' anos' : ' ano') + (meses > 0 ? ' y ' + meses + (meses !== 1 ? ' meses' : ' mes') : '');
 }
 
-function diasEnSemestre(fechaStr) {
+// sem y anio son opcionales: sin ellos se usa el 1º semestre 2026 (como antes)
+function rangoSemestre(sem, anio) {
+  sem = sem || 1; anio = anio || 2026;
+  var ini = sem === 2 ? new Date(anio, 6, 1) : new Date(anio, 0, 1);
+  var fin = sem === 2 ? new Date(anio, 11, 31) : new Date(anio, 5, 30);
+  return { ini: ini, fin: fin, dias: Math.round((fin - ini) / 86400000) + 1 };
+}
+
+// "SAC 2 Semestre 2026" -> { sem: 2, anio: 2026 } (null si no es un periodo de SAC)
+function semestreDePeriodo(periodo) {
+  var m = String(periodo || '').match(/SAC\s*(\d)\D+(\d{4})/i);
+  return m ? { sem: parseInt(m[1], 10), anio: parseInt(m[2], 10) } : null;
+}
+
+function diasEnSemestre(fechaStr, sem, anio) {
   var parts = fechaStr.split('/');
   var ingreso = new Date(parseInt(parts[2]), parseInt(parts[1]) - 1, parseInt(parts[0]));
-  var inicioSem = new Date(2026, 0, 1);
-  var finSem = new Date(2026, 5, 30);
+  var rango = rangoSemestre(sem, anio);
+  var inicioSem = rango.ini;
+  var finSem = rango.fin;
   var desde = ingreso > inicioSem ? ingreso : inicioSem;
   return Math.max(0, Math.floor((finSem - desde) / (1000 * 60 * 60 * 24)) + 1);
 }
 
-function esSACCompleto(fechaStr) {
+function esSACCompleto(fechaStr, sem, anio) {
   var parts = fechaStr.split('/');
-  return new Date(parseInt(parts[2]), parseInt(parts[1]) - 1, parseInt(parts[0])) <= new Date(2025, 11, 31);
+  return new Date(parseInt(parts[2]), parseInt(parts[1]) - 1, parseInt(parts[0])) <= rangoSemestre(sem, anio).ini;
 }
 
 function labelCondicion(c) {
@@ -2154,7 +2197,9 @@ function setTipoRecibo(tipo) {
   document.getElementById('btn-tipo-final').className = tipo === 'final' ? 'btn btn-dark' : 'btn';
   // En la liquidacion final el periodo sale de la fecha de egreso
   document.getElementById('field-periodo').style.display = tipo === 'final' ? 'none' : '';
-  if (tipo === 'sac') document.getElementById('inp-periodo').value = 'SAC 1 Semestre 2026';
+  // En el SAC el periodo sale del semestre y el año elegidos en el panel
+  if (tipo === 'sac') document.getElementById('field-periodo').style.display = 'none';
+  if (tipo === 'sac') { initSemestreSAC(); onEmpleadoChange(); return; }
   if (tipo === 'final') { onEmpleadoChange(); return; }
   calcularTotales();
 }
@@ -2200,18 +2245,7 @@ function onEmpleadoChange() {
   panelBlanco.style.display = (e.condicion === 'blanco') ? 'block' : 'none';
 
   if (tipoRecibo === 'sac') {
-    var completo = esSACCompleto(e.ingreso);
-    if (completo) {
-      document.getElementById('sac-info-text').innerHTML = '<strong>SAC completo</strong> - Ingreso antes del 01/01/2026. Formula: mejor remuneracion / 2.';
-      document.getElementById('row-dias-sac').style.display = 'none';
-    } else {
-      var dias = diasEnSemestre(e.ingreso);
-      document.getElementById('inp-dias-sac').value = dias;
-      document.getElementById('inp-ingreso-sem').value = e.ingreso;
-      document.getElementById('sac-info-text').innerHTML = '<strong>SAC proporcional</strong> - Ingreso el ' + e.ingreso + '. Dias en semestre: <strong>' + dias + '</strong>.';
-      document.getElementById('row-dias-sac').style.display = 'grid';
-    }
-    calcularSAC();
+    prepararSACEmpleado(e);
   } else if (tipoRecibo === 'final') {
     prepararLiquidacionFinal(e);
   } else {
@@ -2219,28 +2253,136 @@ function onEmpleadoChange() {
   }
 }
 
-function calcularSAC() {
+/* ---------- SAC manual (Generar recibo) ----------
+   Semestre y año elegibles, dias editables, importe calculado que se
+   puede corregir a mano, transferencia opcional y conceptos adicionales. */
+var sacImporteManual = false;
+var sacExtras = [];
+var sacSemestreInicializado = false;
+
+function initSemestreSAC() {
+  if (sacSemestreInicializado) return;
+  sacSemestreInicializado = true;
+  var hoy = new Date();
+  var ref = new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1);   // mes anterior
+  var selAnio = document.getElementById('gen-sac-anio');
+  if (![].slice.call(selAnio.options).some(function(o) { return o.value === String(ref.getFullYear()); })) {
+    selAnio.innerHTML += '<option value="' + ref.getFullYear() + '">' + ref.getFullYear() + '</option>';
+  }
+  selAnio.value = String(ref.getFullYear());
+  document.getElementById('gen-sac-sem').value = ref.getMonth() <= 5 ? '1' : '2';
+}
+
+function semestreSACGenerar() {
+  var sem = parseInt(document.getElementById('gen-sac-sem').value, 10);
+  var anio = parseInt(document.getElementById('gen-sac-anio').value, 10);
+  var r = rangoSemestre(sem, anio);
+  return { sem: sem, anio: anio, dias: r.dias, ini: r.ini, periodo: 'SAC ' + sem + ' Semestre ' + anio };
+}
+
+function empleadoGenerarActual() {
   var empId = document.getElementById('sel-empleado').value;
-  var e = datos().empleados.find(function(x) { return x.id === empId; });
+  return empId ? datos().empleados.find(function(x) { return x.id === empId; }) : null;
+}
+
+// Dias por defecto segun la fecha de ingreso y el semestre elegido
+function prepararSACEmpleado(e) {
+  var s = semestreSACGenerar();
+  sacImporteManual = false;
+  sacExtras = [];
+  renderExtrasSAC();
+  document.getElementById('inp-sac-transf').value = '';
+  document.getElementById('inp-dias-sac').value = e ? Math.min(s.dias, diasEnSemestre(e.ingreso, s.sem, s.anio)) : '';
+  if (e) document.getElementById('inp-ingreso-sem').value = e.ingreso;
+  calcularSAC();
+}
+
+function onSemestreSACChange() {
+  prepararSACEmpleado(empleadoGenerarActual());
+}
+
+function onImporteSACManual() {
+  sacImporteManual = document.getElementById('inp-sac-importe').value !== '';
+  calcularSAC();
+}
+
+function recalcularSACAuto() {
+  sacImporteManual = false;
+  calcularSAC();
+}
+
+function agregarExtraSAC() {
+  sacExtras.push({ id: nuevoConceptoId(), nombre: '', tipo: 'haber', importe: '' });
+  renderExtrasSAC();
+}
+
+function quitarExtraSAC(id) {
+  sacExtras = sacExtras.filter(function(c) { return c.id !== id; });
+  renderExtrasSAC();
+  calcularSAC();
+}
+
+// Edicion sin re-render (no se pierde el foco del input)
+function actualizarExtraSAC(id, campo, valor) {
+  var c = sacExtras.find(function(x) { return x.id === id; });
+  if (c) { c[campo] = valor; calcularSAC(); }
+}
+
+function renderExtrasSAC() {
+  var lista = document.getElementById('sac-extras-lista');
+  if (!lista) return;
+  lista.innerHTML = sacExtras.map(function(c) {
+    return '<div class="concepto-row"><input type="text" value="' + escAttr(c.nombre) + '" placeholder="Ej: Adelanto de SAC" oninput="actualizarExtraSAC(\'' + c.id + '\',\'nombre\',this.value)">'
+      + '<select onchange="actualizarExtraSAC(\'' + c.id + '\',\'tipo\',this.value)"><option value="haber"' + (c.tipo === 'haber' ? ' selected' : '') + '>Haber</option><option value="descuento"' + (c.tipo === 'descuento' ? ' selected' : '') + '>Descuento</option></select>'
+      + '<input type="number" value="' + escAttr(c.importe) + '" placeholder="0" oninput="actualizarExtraSAC(\'' + c.id + '\',\'importe\',this.value)">'
+      + '<button class="btn-remove" onclick="quitarExtraSAC(\'' + c.id + '\')">x</button></div>';
+  }).join('');
+}
+
+// Calcula el SAC (o toma el importe manual) y actualiza totales y forma de pago
+function datosSACGenerar() {
+  var e = empleadoGenerarActual();
+  var s = semestreSACGenerar();
   var mejorRem = parseFloat(document.getElementById('inp-mejor-rem').value) || 0;
-  if (!e) { document.getElementById('inp-sac-calculado').value = ''; return; }
-  if (e.condicion === 'blanco') { document.getElementById('panel-blanco').style.display = 'block'; }
-  if (!mejorRem) { document.getElementById('inp-sac-calculado').value = ''; return; }
-  var sac = 0;
-  if (esSACCompleto(e.ingreso)) {
-    sac = mejorRem / 2;
+  var diasTxt = document.getElementById('inp-dias-sac').value;
+  var dias = diasTxt === '' ? s.dias : Math.max(0, Math.min(s.dias, parseFloat(diasTxt) || 0));
+  var calculado = mejorRem / 2 * dias / s.dias;
+  var importe = sacImporteManual ? (parseFloat(document.getElementById('inp-sac-importe').value) || 0) : calculado;
+  var proporcional = dias < s.dias;
+  var h = importe, desc = 0;
+  sacExtras.forEach(function(c) { var v = parseFloat(c.importe) || 0; if (c.tipo === 'haber') h += v; else desc += v; });
+  var transfTxt = document.getElementById('inp-sac-transf').value;
+  return { e: e, s: s, mejorRem: mejorRem, dias: dias, calculado: calculado, importe: importe, proporcional: proporcional,
+           haberes: h, descuentos: desc, neto: h - desc, transf: transfTxt === '' ? null : (parseFloat(transfTxt) || 0) };
+}
+
+function calcularSAC() {
+  var x = datosSACGenerar();
+  var e = x.e;
+  document.getElementById('lbl-dias-sac').textContent = 'Días trabajados en el semestre (de ' + x.s.dias + ')';
+  document.getElementById('sac-importe-modo').textContent = sacImporteManual ? 'cargado a mano' : 'calculado';
+  document.getElementById('btn-sac-recalcular').style.display = sacImporteManual ? '' : 'none';
+  if (!sacImporteManual) document.getElementById('inp-sac-importe').value = x.mejorRem ? (Math.round(x.calculado * 100) / 100) : '';
+  document.getElementById('inp-sac-calculado').value = x.importe ? '$ ' + fmt(x.importe) : '';
+  if (!e) { document.getElementById('sac-info-text').innerHTML = 'Seleccioná un empleado.'; return; }
+  var info = '<strong>' + x.s.periodo + '</strong> · ' + (x.proporcional ? 'SAC proporcional: ' + x.dias + ' de ' + x.s.dias + ' días' : 'SAC completo') + ' · Fórmula: mejor remuneración / 2' + (x.proporcional ? ' × días / ' + x.s.dias : '') + '.';
+  if (sacImporteManual) info += '<br>Importe cargado a mano (el cálculo da $ ' + fmt(x.calculado) + ').';
+  document.getElementById('sac-info-text').innerHTML = info;
+  document.getElementById('tot-haberes').textContent = '$ ' + fmt(x.haberes);
+  document.getElementById('tot-desc').textContent = '$ ' + fmt(x.descuentos);
+  document.getElementById('tot-neto').textContent = '$ ' + fmt(x.neto);
+  if (x.transf !== null) {
+    // forma de pago cargada a mano
+    var t = Math.min(Math.max(x.transf, 0), x.neto);
+    var divPrev = document.getElementById('division-preview');
+    divPrev.style.display = 'block';
+    divPrev.innerHTML = '<div class="division-box"><div class="div-title">Forma de pago</div>'
+      + '<div class="total-row"><span>Transferencia</span><span>$ ' + fmt(t) + '</span></div>'
+      + '<div class="total-row"><span>Efectivo</span><span>$ ' + fmt(x.neto - t) + '</span></div></div>';
   } else {
-    var dias = parseInt(document.getElementById('inp-dias-sac').value) || diasEnSemestre(e.ingreso);
-    sac = (mejorRem / 2) * dias / 181;
+    mostrarDivision(e, x.neto);
   }
-  document.getElementById('inp-sac-calculado').value = '$ ' + fmt(sac);
-  document.getElementById('tot-haberes').textContent = '$ ' + fmt(sac);
-  document.getElementById('tot-desc').textContent = '$ 0,00';
-  document.getElementById('tot-neto').textContent = '$ ' + fmt(sac);
-  mostrarDivision(e, sac);
-  if (e && e.condicion === 'blanco') {
-    document.getElementById('panel-blanco').style.display = 'block';
-  }
+  if (e.condicion === 'blanco') document.getElementById('panel-blanco').style.display = 'block';
 }
 
 function mostrarDivision(e, neto) {
@@ -2327,6 +2469,7 @@ function armarDatosRecibo() {
   if (!fechaPago) { alert('Completa la fecha de pago.'); return null; }
   var cpts = [], totalH = 0, totalD = 0;
   var empRecibo = e, egreso = null, fechaAntig = '';
+  var sacFormaPago = null;
   if (tipoRecibo === 'final') {
     egreso = leerDatosEgresoFinal(e, true);
     if (!egreso) return null;
@@ -2343,20 +2486,30 @@ function armarDatosRecibo() {
     empRecibo = Object.assign({}, e, { fechaEgreso: egreso.fecha, motivoEgreso: egreso.motivo });
     fechaAntig = egreso.fecha;
   } else if (tipoRecibo === 'sac') {
-    var mejorRem = parseFloat(document.getElementById('inp-mejor-rem').value) || 0;
-    if (!mejorRem) { alert('Ingresa la mejor remuneracion.'); return null; }
-    var completo = esSACCompleto(e.ingreso);
-    var dias = completo ? 180 : (parseInt(document.getElementById('inp-dias-sac').value) || diasEnSemestre(e.ingreso));
-    var sac = completo ? mejorRem / 2 : (mejorRem / 2) * dias / 181;
-    var nombreC = completo ? 'SAC 1 semestre 2026' : 'SAC proporcional 1 semestre 2026';
-    cpts = [{ nombre: nombreC, tipo: 'haber', importe: sac, unidades: completo ? '' : dias }];
-    totalH = sac;
+    var x = datosSACGenerar();
+    if (!x.importe) { alert(sacImporteManual ? 'Ingresá el importe del SAC.' : 'Ingresá la mejor remuneración.'); return null; }
+    if (x.neto <= 0) { alert('El neto del recibo da cero o negativo: revisá los conceptos adicionales.'); return null; }
+    periodo = x.s.periodo;
+    var nombreC = 'SAC ' + (x.proporcional ? 'proporcional ' : '') + x.s.sem + ' semestre ' + x.s.anio;
+    cpts = [{ nombre: nombreC, tipo: 'haber', importe: Math.round(x.importe * 100) / 100, unidades: x.proporcional ? x.dias : '' }];
+    totalH = cpts[0].importe;
+    sacExtras.forEach(function(c) {
+      var v = parseFloat(c.importe) || 0;
+      if (!v) return;
+      cpts.push({ nombre: (c.nombre || '').trim() || (c.tipo === 'haber' ? 'Otros haberes' : 'Otros descuentos'), tipo: c.tipo, importe: v });
+      if (c.tipo === 'haber') totalH += v; else totalD += v;
+    });
+    if (x.transf !== null) sacFormaPago = { transferencia: Math.round(Math.min(Math.max(x.transf, 0), totalH - totalD) * 100) / 100 };
   } else {
     conceptos.forEach(function(c) { var v = parseFloat(c.importe) || 0; cpts.push({ nombre: c.nombre, tipo: c.tipo, importe: v }); if (c.tipo === 'haber') totalH += v; else totalD += v; });
   }
   var montoBlanco = (e.condicion === 'blanco') ? (parseFloat(document.getElementById('inp-monto-blanco').value) || 0) : 0;
   var recibo = { tipo: tipoRecibo, empleado: empRecibo, condicion: e.condicion || 'negro', periodo: periodo, fechaPago: fechaPago, antiguedad: calcularAntiguedad(e.ingreso, fechaAntig), conceptos: cpts, totalHaberes: totalH, totalDesc: totalD, neto: totalH - totalD, montoBlanco: montoBlanco };
   if (egreso) recibo.egreso = egreso;
+  if (sacFormaPago) {
+    sacFormaPago.efectivo = Math.round((recibo.neto - sacFormaPago.transferencia) * 100) / 100;
+    recibo.formaPago = sacFormaPago;
+  }
   return recibo;
 }
 
@@ -3776,10 +3929,12 @@ function armarReciboMasivo(e, tipo, periodo, fechaPago) {
   var cpts = [], totalH = 0;
   if (tipo === 'sac') {
     var sueldo = parseFloat(e.sueldo) || 0;
-    var completo = esSACCompleto(e.ingreso);
-    var diasMasivo = diasEnSemestre(e.ingreso);
-    var sac = completo ? sueldo / 2 : (sueldo / 2) * diasMasivo / 181;
-    var nombreC = completo ? 'SAC 1 semestre 2026' : 'SAC proporcional 1 semestre 2026';
+    var semM = semestreDePeriodo(periodo) || { sem: 1, anio: 2026 };
+    var diasSemM = rangoSemestre(semM.sem, semM.anio).dias;
+    var completo = esSACCompleto(e.ingreso, semM.sem, semM.anio);
+    var diasMasivo = diasEnSemestre(e.ingreso, semM.sem, semM.anio);
+    var sac = completo ? sueldo / 2 : (sueldo / 2) * diasMasivo / diasSemM;
+    var nombreC = (completo ? 'SAC ' : 'SAC proporcional ') + semM.sem + ' semestre ' + semM.anio;
     cpts = [{ nombre: nombreC, tipo: 'haber', importe: sac, unidades: completo ? '' : diasMasivo }];
     totalH = sac;
   } else {
